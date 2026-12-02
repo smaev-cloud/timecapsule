@@ -43,9 +43,22 @@ function capsules_store(): void
     $data['file_name'] = null;
     $data['file_mime'] = null;
     if ($upload !== null) {
-        $data['file_path'] = storage_save($upload['file'], $upload['extension']);
+        $data['file_path'] = storage_save($upload['file'], $upload['extension'], $upload['mime']);
         $data['file_name'] = mb_substr(basename($upload['file']['name']), 0, 255);
         $data['file_mime'] = $upload['mime'];
+
+        try {
+            // The object is scanned and tagged immediately after it reaches S3.
+            rekognition_analyze_attachment($data['file_path'], $data['file_mime']);
+        } catch (RekognitionRejectedException $e) {
+            $errors['attachment'] = $e->getMessage();
+        } catch (RekognitionUnavailableException $e) {
+            $errors['attachment'] = $e->getMessage();
+        }
+        if (isset($errors['attachment'])) {
+            render_capsule_form($data, $errors, 422);
+            return;
+        }
     }
 
     // 2. Insert the row.

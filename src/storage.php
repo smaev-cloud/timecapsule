@@ -1,18 +1,23 @@
 <?php
-// File storage for capsule attachments using AWS S3.
+// Attachment storage. S3 is used when S3_BUCKET is configured; local disk remains
+// available for development without AWS credentials.
 
-use Aws\S3\S3Client;
+function storage_s3_bucket(): ?string
+{
+    return config('S3_BUCKET');
+}
 
-/**
- * Инициализация и получение синглтон-клиента S3.
- */
-function get_s3_client(): S3Client
+function storage_s3_client(): Aws\S3\S3Client
 {
     static $client = null;
     if ($client === null) {
-        $client = new S3Client([
+        $region = config('AWS_REGION');
+        if ($region === null) {
+            throw new RuntimeException('AWS_REGION must be configured when S3_BUCKET is set.');
+        }
+        $client = new Aws\S3\S3Client([
             'version' => 'latest',
-            'region'  => $_ENV['AWS_REGION'] ?? $_ENV['AWS_DEFAULT_REGION'] ?? 'eu-central-1',
+            'region' => $region,
         ]);
     }
     return $client;
@@ -50,40 +55,84 @@ function storage_delete(?string $storedName): void
         return;
     }
 
-    $s3 = get_s3_client();
-    $bucket = $_ENV['S3_BUCKET'] ?? $_ENV['AWS_BUCKET'] ?? 'timecapsule-dev-uploads-k1tetsssu';
+    if (str_starts_with($storedName, 's3://')) {
+        $bucket = storage_s3_bucket();
+        if ($bucket === null) {
+            throw new RuntimeException('S3_BUCKET must be configured to delete this attachment.');
+        }
+        storage_s3_client()->deleteObject([
+            'Bucket' => $bucket,
+            'Key' => storage_s3_key($storedName),
+        ]);
+        return;
+    }
 
-    $s3->deleteObject([
-        'Bucket' => $bucket,
-        'Key'    => 'uploads/' . basename($storedName),
-    ]);
+    // basename() prevents local paths from escaping the upload folder.
+    $path = upload_dir() . '/' . basename($storedName);
+    if (is_file($path)) {
+        unlink($path);
+    }
 }
 
-/**
- * Перенаправление браузера (HTTP 302) на подписанную ссылку S3 (Presigned URL) со сроком жизни 5 минут.
- */
 function storage_stream(string $storedName, string $mime, string $downloadName, string $disposition): void
 {
-    $s3 = get_s3_client();
-    $bucket = $_ENV['S3_BUCKET'] ?? $_ENV['AWS_BUCKET'] ?? 'timecapsule-dev-uploads-k1tetsssu';
+    if (str_starts_with($storedName, 's3://')) {
+        $bucket = storage_s3_bucket();
+        if ($bucket === null) {
+            throw new RuntimeException('S3_BUCKET must be configured to read this attachment.');
+        }
 
-    $asciiName = preg_replace('/[^A-Za-z0-9._ -]/', '_', $downloadName);
-
-    $cmd = $s3->getCommand('GetObject', [
-        'Bucket'                     => $bucket,
-        'Key'                        => 'uploads/' . basename($storedName),
-        'ResponseContentType'        => $mime,
-        'ResponseContentDisposition' => sprintf(
+        $asciiName = preg_replace('/[^A-Za-z0-9._ -]/', '_', $downloadName);
+        $contentDisposition = sprintf(
             '%s; filename="%s"; filename*=UTF-8\'\'%s',
             $disposition,
             $asciiName,
             rawurlencode($downloadName)
-        ),
-    ]);
+        );
+        $client = storage_s3_client();
+        $command = $client->getCommand('GetObject', [
+            'Bucket' => $bucket,
+            'Key' => storage_s3_key($storedName),
+            'ResponseContentType' => $mime,
+            'ResponseContentDisposition' => $contentDisposition,
+        ]);
+        $request = $client->createPresignedRequest($command, '+5 minutes');
+        redirect((string) $request->getUri());
+    }
 
-    $request = $s3->createPresignedRequest($cmd, '+5 minutes');
-    $presignedUrl = (string) $request->getUri();
+    $path = upload_dir() . '/' . basename($storedName);
+    if (!is_file($path)) {
+        abort(404);
+    }
 
-    header('Location: ' . $presignedUrl, true, 302);
-    exit;
+    $asciiName = preg_replace('/[^A-Za-z0-9._ -]/', '_', $downloadName);
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . filesize($path));
+    header(sprintf(
+        'Content-Disposition: %s; filename="%s"; filename*=UTF-8\'\'%s',
+        $disposition,
+        $asciiName,
+        rawurlencode($downloadName)
+    ));
+    header('X-Content-Type-Options: nosniff');
+    readfile($path);
+}
+
+// Absolute path of the local upload folder. Relative paths start at the project root.
+function upload_dir(): string
+{
+    $dir = config('UPLOAD_DIR', 'storage/uploads');
+    $isAbsolute = str_starts_with($dir, '/')
+        || str_starts_with($dir, '\\')
+        || (strlen($dir) >= 3
+            && $dir[1] === ':'
+            && ($dir[2] === '/' || $dir[2] === '\\'));
+    if (!$isAbsolute) {
+        $dir = ROOT_DIR . '/' . $dir;
+    }
+
+    if (!is_dir($dir)) {
+        mkdir($dir, 0775, true);
+    }
+    return rtrim($dir, '/\\\\');
 }
