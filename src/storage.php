@@ -23,32 +23,43 @@ function storage_s3_client(): Aws\S3\S3Client
     return $client;
 }
 
-/**
- * Сохранение загруженного файла в бакет S3 под ключом uploads/<случайное_имя>.
- */
+function storage_s3_key(string $storedName): string
+{
+    $withoutScheme = substr($storedName, strlen('s3://'));
+    $bucket = storage_s3_bucket();
+    if ($bucket !== null && str_starts_with($withoutScheme, $bucket . '/')) {
+        return substr($withoutScheme, strlen($bucket) + 1);
+    }
+    return $withoutScheme;
+}
+
 function storage_save(array $uploadedFile, string $extension): string
 {
-    $s3 = get_s3_client();
-    $bucket = $_ENV['S3_BUCKET'] ?? $_ENV['AWS_BUCKET'] ?? 'timecapsule-dev-uploads-k1tetsssu';
-
     $storedName = bin2hex(random_bytes(16)) . ($extension !== '' ? '.' . $extension : '');
-    $key = 'uploads/' . $storedName;
+    $bucket = storage_s3_bucket();
 
-    $contentType = mime_content_type($uploadedFile['tmp_name']) ?: 'application/octet-stream';
+    if ($bucket !== null) {
+        $key = 'uploads/' . $storedName;
+        $contentType = mime_content_type($uploadedFile['tmp_name']) ?: 'application/octet-stream';
 
-    $s3->putObject([
-        'Bucket'      => $bucket,
-        'Key'         => $key,
-        'SourceFile'  => $uploadedFile['tmp_name'],
-        'ContentType' => $contentType,
-    ]);
+        storage_s3_client()->putObject([
+            'Bucket'      => $bucket,
+            'Key'         => $key,
+            'SourceFile'  => $uploadedFile['tmp_name'],
+            'ContentType' => $contentType,
+        ]);
+
+        return 's3://' . $key;
+    }
+
+    $target = upload_dir() . '/' . $storedName;
+    if (!move_uploaded_file($uploadedFile['tmp_name'], $target)) {
+        throw new RuntimeException('Failed to store uploaded file.');
+    }
 
     return $storedName;
 }
 
-/**
- * Удаление объекта из бакета S3 по его имени.
- */
 function storage_delete(?string $storedName): void
 {
     if ($storedName === null || $storedName === '') {
