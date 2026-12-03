@@ -70,7 +70,7 @@ function rekognition_analyze_attachment(string $storedPath, string $mime): void
                 $tags[] = $name;
             }
         }
-        $autoTags = substr(implode(',', $tags), 0, 256);
+        $autoTags = substr(implode(' ', $tags), 0, 256);
 
         storage_s3_client()->putObjectTagging([
             'Bucket' => $bucket,
